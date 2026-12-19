@@ -2216,12 +2216,11 @@ return`<section class="igl"><header class="ophd" style="padding-top:12px"><div c
 
 render();
 
-/* ===== COOP BOSS (teste, tempo real, Supabase Realtime Broadcast) ===== */
-const CP={ch:null,cl:null,host:0,code:'',st:null,me:null,id:'',cd:0,msg:'',tm:null,rt:null};
+/* ===== COOP BOSS (teste, motor real de batalha + Supabase Realtime Broadcast) ===== */
+const CP={ch:null,cl:null,host:0,code:'',st:null,me:null,id:'',msg:'',rt:null,wt:null,last:null,n:1};
 function cpLoad(){return new Promise((ok,no)=>{if(window.supabase)return ok();const s=document.createElement('script');s.src='https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.45.4/dist/umd/supabase.min.js';s.onload=ok;s.onerror=()=>no(new Error('cdn'));document.head.appendChild(s)})}
-function cpTeam(){let hp=0,atk=0;S.team.forEach(id=>{const t=st(id);hp+=t.hp;atk+=t.atk});return{hp,atk}}
 function cpSend(ev,p){if(CP.ch)CP.ch.send({type:'broadcast',event:ev,payload:p})}
-function cpLeave(){clearInterval(CP.tm);clearInterval(CP.rt);try{if(CP.ch&&CP.cl)CP.cl.removeChannel(CP.ch)}catch(e){}CP.ch=null;CP.st=null;CP.host=0;CP.cd=0}
+function cpLeave(){clearInterval(CP.rt);clearInterval(CP.wt);try{if(CP.ch&&CP.cl)CP.cl.removeChannel(CP.ch)}catch(e){}CP.ch=null;CP.st=null;CP.host=0;CP.last=null}
 async function cpJoin(code,host){
  if(!S.team.length){CP.msg='Monte um time primeiro (faça um Summon).';return render()}
  CP.msg='';
@@ -2229,12 +2228,17 @@ async function cpJoin(code,host){
  cpLeave();
  CP.host=host;CP.code=code;CP.id=Math.random().toString(36).slice(2,8);
  CP.cl=CP.cl||window.supabase.createClient(SB.url,SB.key);
- const t=cpTeam();CP.me={id:CP.id,u:S.name||'Jogador',hp:t.hp,max:t.hp,atk:t.atk};
- if(host)CP.st={boss:0,bmax:0,pl:{[CP.id]:{...CP.me}},go:0,over:'',log:['Sala criada. Chame os amigos.']};
+ CP.me={id:CP.id,u:S.name||'Jogador'};
+ if(host)CP.st={pl:{[CP.id]:{...CP.me}}};
  const ch=CP.ch=CP.cl.channel('coop:'+code,{config:{broadcast:{self:false}}});
- ch.on('broadcast',{event:'hello'},({payload:p})=>{if(!CP.host||CP.st.go)return;CP.st.pl[p.id]={...p};CP.st.log.push(p.u+' entrou.');cpPush()});
- ch.on('broadcast',{event:'hit'},({payload:p})=>{if(CP.host)cpHit(p.id,p.d)});
- ch.on('broadcast',{event:'state'},({payload:p})=>{if(!CP.host){CP.st=p;render()}});
+ ch.on('broadcast',{event:'hello'},({payload:p})=>{if(!CP.host||(B&&B.cop))return;CP.st.pl[p.id]={...p};cpPush()});
+ ch.on('broadcast',{event:'state'},({payload:p})=>{if(!CP.host){CP.st=p;if(scr=='coop')render()}});
+ ch.on('broadcast',{event:'start'},({payload:p})=>{if(!CP.host)cpBegin(p.k,p.bmax,p.n)});
+ ch.on('broadcast',{event:'dmg'},({payload:p})=>{
+  if(!B||!B.cop||B.over)return;const e=B.en[0];
+  e.hp=Math.max(0,Math.min(e.max,e.hp-p.d));CP.last=e.hp;
+  if(e.hp<=0)return cpOver(true);
+  if(!B.busy&&scr=='battle')render()});
  ch.subscribe(s=>{if(s!=='SUBSCRIBED')return;scr='coop';
   if(!host){cpSend('hello',CP.me);CP.rt=setInterval(()=>{if(CP.st)clearInterval(CP.rt);else cpSend('hello',CP.me)},1500)}
   render()});
@@ -2243,49 +2247,33 @@ function cpCreate(){cpJoin(Math.random().toString(36).slice(2,6).toUpperCase(),1
 function cpJoinUI(){const c=(($('#cpc')||{}).value||'').trim().toUpperCase();if(c.length<4){CP.msg='Digite o código de 4 letras.';return render()}cpJoin(c,0)}
 function cpPush(){cpSend('state',CP.st);if(scr=='coop')render()}
 function cpStart(){
- const s=CP.st,ps=Object.values(s.pl);if(!ps.length)return;
- const sa=ps.reduce((a,p)=>a+p.atk,0),mh=ps.reduce((a,p)=>a+p.max,0)/ps.length;
- s.bmax=s.boss=Math.round(40*sa);s.bd=Math.max(1,Math.round(mh*.05));
- ps.forEach(p=>p.hp=p.max);s.go=1;s.over='';s.log=['Chefe apareceu!'];
- clearInterval(CP.tm);
- CP.tm=setInterval(()=>{if(!CP.st||!CP.st.go||CP.st.over)return;
-  const al=Object.values(CP.st.pl).filter(p=>p.hp>0);if(!al.length)return;
-  const p=al[Math.random()*al.length|0],d=Math.round(CP.st.bd*(.8+Math.random()*.4));
-  p.hp=Math.max(0,p.hp-d);CP.st.log.push('Chefe acertou '+p.u+' (-'+d+')');
-  if(!Object.values(CP.st.pl).some(q=>q.hp>0))CP.st.over='lose';
-  cpPush()},2200);
- cpPush();
+ if(!CP.host||!CP.st)return;const n=Object.keys(CP.st.pl).length,k=[...CP.code].reduce((a,c)=>a+c.charCodeAt(0),0)%TWB.length,bmax=5000*n;
+ cpSend('start',{k,bmax,n});cpBegin(k,bmax,n);
 }
-function cpHit(id,d){
- const s=CP.st,p=s.pl[id];if(!s.go||s.over||!p||p.hp<=0)return;
- s.boss=Math.max(0,s.boss-d);s.log.push(p.u+' causou '+d);
- if(s.log.length>8)s.log.shift();
- if(!s.boss){s.over='win';s.log.push('Chefe derrotado!')}
- cpPush();
+function cpBegin(k,bmax,n){
+ if(!S||!S.team.length)return;CP.n=n||1;
+ const b=TWB[k],e=mkE(b[0],5,3,true);e.hide=false;e.tw=b[4];e.pat=twPat;e.hp=e.max=bmax;
+ B={L:TWM*5,s:1,en:[e],al:mkAl(),mode:'cmd',log:['Coop Boss! '+e.n+' apareceu.'],coins:0,round:1,busy:false,over:null,kills:0,dmg:0,cp:0,bc:0,cop:1};
+ finB();pS=null;scr='battle';CP.last=e.hp;
+ clearInterval(CP.wt);
+ CP.wt=setInterval(()=>{const x=B&&B.cop&&!B.over&&B.en[0];if(!x||CP.last==null)return;const d=CP.last-x.hp;if(d){CP.last=x.hp;cpSend('dmg',{id:CP.id,d})}},250);
+ render();
 }
-function cpAtk(){
- const s=CP.st;if(!s||!s.go||s.over||CP.cd)return;const me=s.pl[CP.id];if(!me||me.hp<=0)return;
- const d=Math.round(CP.me.atk*(.9+Math.random()*.2));
- if(CP.host)cpHit(CP.id,d);else cpSend('hit',{id:CP.id,d});
- CP.cd=1;setTimeout(()=>{CP.cd=0;if(scr=='coop')render()},800);render();
-}
-function cpBar(v,m,c){return`<div style="background:#0006;border-radius:6px;height:12px;overflow:hidden"><div style="width:${m?Math.max(0,v/m*100):0}%;height:100%;background:${c}"></div></div>`}
+function cpOver(w){if(!B||!B.cop||B.over)return;B.over={w,coop:1};B.busy=false;if(w){const e=B.en[0];e.hp=0}render()}
+function cpOverHTML(){const o=B.over;return`<div class="ov"><div class="wide"><h1 style="margin:0;text-align:center">${o.w?'🏆 Vitória!':'💀 Sua equipe caiu'}</h1><div class="pn">${o.w?'O chefe foi derrotado em equipe!':'Os outros jogadores podem continuar.'}<br><small>Modo de teste: sem recompensas.</small></div><div class="row"><button class="s" onclick="toMenu()">Sair</button></div></div></div>`}
 function rCoop(){
  let h=hdr('Coop Boss (teste)');
  if(!CP.ch){
   return h+`<div class="pn"><b>Coop em tempo real</b><br><small>Crie uma sala ou entre com o código.</small>${CP.msg?`<div class="msg">${CP.msg}</div>`:''}<div class="row"><button onclick="cpCreate()">Criar sala</button></div><br><div class="row"><input id="cpc" maxlength="4" placeholder="Código" style="text-transform:uppercase;width:90px"><button onclick="cpJoinUI()">Entrar</button></div></div><div class="row"><button class="s" onclick="go('menu')">Voltar</button></div>`}
  if(!CP.st)return h+`<div class="pn">⏳ Procurando a sala ${esc(CP.code)}...</div><div class="row"><button class="s" onclick="go('menu')">Cancelar</button></div>`;
- const s=CP.st,ids=Object.keys(s.pl),me=s.pl[CP.id]||CP.me;
- h+=`<div class="pn"><b>Sala ${esc(CP.code)}</b> · ${ids.length} jogador(es)</div>
-<div class="pn" style="text-align:center">${px('Igris',110)}<br><b>Chefe de Teste</b>${cpBar(s.boss,s.bmax,'#ef4444')}<small>${s.go?s.boss+' / '+s.bmax:'Aguardando início'}</small></div>
-<div class="pn">${ids.map(i=>{const p=s.pl[i];return`<div><b>${esc(p.u)}${i==CP.id?' (você)':''}</b> ${p.hp?'':'💀'}${cpBar(p.hp,p.max,'#22c55e')}</div>`}).join('')}</div>
-<div class="pn" style="font-size:12px">${s.log.slice(-5).map(esc).join('<br>')}</div>`;
- if(s.over)h+=`<div class="pn" style="text-align:center"><h2>${s.over=='win'?'🏆 Vitória!':'💀 Derrota'}</h2></div>`;
- h+=`<div class="row"><button class="s" onclick="go('menu')">Sair</button>`;
- if(CP.host&&(!s.go||s.over))h+=`<button onclick="cpStart()">▶ ${s.over?'Jogar de novo':'Iniciar'}</button>`;
- if(s.go&&!s.over)h+=`<button onclick="cpAtk()" ${CP.cd||me.hp<=0?'disabled':''}>⚔️ Atacar</button>`;
- return h+`</div>`}
+ const ids=Object.keys(CP.st.pl);
+ return h+`<div class="pn"><b>Sala ${esc(CP.code)}</b> · ${ids.length} jogador(es)<br>${ids.map(i=>'👤 '+esc(CP.st.pl[i].u)+(i==CP.id?' (você)':'')).join('<br>')}</div><div class="row"><button class="s" onclick="go('menu')">Sair</button>${CP.host?`<button onclick="cpStart()">▶ Iniciar batalha</button>`:'<small>Aguardando o host iniciar...</small>'}</div>`}
 const _rdCP=render;render=function(){if(scr=='coop'&&S){$('#app').innerHTML=rCoop();return}return _rdCP()};
-const _goCP=go;go=function(s){if(scr=='coop'&&s!='coop')cpLeave();return _goCP(s)};
+const _goCP=go;go=function(s){if((scr=='coop'||(B&&B.cop))&&s!='coop'&&s!='battle')cpLeave();return _goCP(s)};
+const _tmCP=toMenu;toMenu=function(){cpLeave();return _tmCP()};
+const _winCP=win;win=function(){if(B&&B.cop)return cpOver(true);return _winCP()};
+const _lsCP=lose;lose=function(){if(B&&B.cop)return cpOver(false);return _lsCP()};
+const _ovCP=overHTML;overHTML=function(){if(B&&B.cop&&B.over)return cpOverHTML();return _ovCP()};
+const _rbCP=rBattle;rBattle=function(){let h=_rbCP();if(!B||!B.cop)return h;return h.replace(/<div class="mn">[^<]*<\/div>/,`<div class="mn">🤝 COOP BOSS · Sala ${esc(CP.code)} · ${CP.n} jogador(es)</div>`)};
 const _rmCP=rMenu;rMenu=function(){let h=_rmCP();return h.replace(`<button class="lb" style="--b:#b3121f" onclick="go('igris')">`,`<button class="lb" style="--b:#2ea8ff" onclick="CP.msg='';go('coop')"><span class="ic">🤝</span>COOP BOSS</button><button class="lb" style="--b:#b3121f" onclick="go('igris')">`)};
 </script></body></html>
